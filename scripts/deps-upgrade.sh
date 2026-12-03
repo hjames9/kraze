@@ -6,6 +6,10 @@ KIND_FORK=github.com/hjames9/kind
 
 cd "$(dirname "$0")/.."
 
+fork=$(GOFLAGS=-mod=mod go list -m -f '{{.Version}}' "$KIND_FORK@main")
+echo "Pointing sigs.k8s.io/kind at $KIND_FORK@$fork"
+go mod edit -replace "sigs.k8s.io/kind=$KIND_FORK@$fork"
+
 echo "Upgrading dependencies..."
 go get -u ./...
 
@@ -19,10 +23,6 @@ if go mod graph | grep -q "^k8s.io/apimachinery@$apimachinery sigs.k8s.io/struct
   echo "Holding k8s.io/kube-openapi at $openapi (k8s.io/apimachinery $apimachinery uses structured-merge-diff v6)"
   go get "k8s.io/kube-openapi@$openapi"
 fi
-
-fork=$(GOFLAGS=-mod=mod go list -m -f '{{.Version}}' "$KIND_FORK@main")
-echo "Pointing sigs.k8s.io/kind at $KIND_FORK@$fork"
-go mod edit -replace "sigs.k8s.io/kind=$KIND_FORK@$fork"
 
 go mod tidy
 go build ./...
