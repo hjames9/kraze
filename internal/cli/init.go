@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/hjames9/kraze/internal/cluster"
 	"github.com/hjames9/kraze/internal/color"
 	"github.com/hjames9/kraze/internal/history"
 	"github.com/spf13/cobra"
@@ -78,10 +79,8 @@ func runInit(cmd *cobra.Command, args []string) (retErr error) {
 			if cfg.Cluster.Version != "" {
 				fmt.Printf("  Kubernetes version: %s\n", cfg.Cluster.Version)
 			}
-			if cfg.Cluster.NodeImage != "" {
-				fmt.Printf("  Node image: %s\n", cfg.Cluster.NodeImage)
-			} else if cfg.Cluster.Version != "" {
-				fmt.Printf("  Node image: kindest/node:v%s\n", cfg.Cluster.Version)
+			if image := cluster.NodeImage(&cfg.Cluster); image != "" {
+				fmt.Printf("  Node image: %s\n", image)
 			}
 			fmt.Printf("  Nodes: %d\n", cfg.Cluster.NodeCount())
 			return nil

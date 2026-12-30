@@ -1,9 +1,11 @@
 package cluster
 
 import (
+	"errors"
 	"fmt"
 	"reflect"
 	"regexp"
+	"strings"
 	"testing"
 
 	"github.com/hjames9/kraze/internal/config"
@@ -1113,5 +1115,85 @@ func TestParseK8sVersion(test *testing.T) {
 				test.Errorf("parseK8sVersion() = %q, want %q", got, tt.expected)
 			}
 		})
+	}
+}
+
+func TestGetNodeImageVersion(test *testing.T) {
+	km := NewKindManager()
+	kindDefault := nodeImageVersion(test, defaults.Image)
+
+	tests := []struct {
+		name string
+		cfg  config.ClusterConfig
+		want string
+	}{
+		// kind's default can be a build it hasn't published as kindest/node
+		// (staging, ahead of a release): its version must give that image
+		{"kind's default version", config.ClusterConfig{Version: strings.TrimPrefix(kindDefault, "v")}, defaults.Image},
+		{"kind's default version with v", config.ClusterConfig{Version: kindDefault}, defaults.Image},
+		{"other version", config.ClusterConfig{Version: "1.30.99"}, "kindest/node:v1.30.99"},
+		{"other version with v", config.ClusterConfig{Version: "v1.30.99"}, "kindest/node:v1.30.99"},
+		{"node_image wins", config.ClusterConfig{Version: strings.TrimPrefix(kindDefault, "v"), NodeImage: "my/node:x"}, "my/node:x"},
+		{"neither", config.ClusterConfig{}, ""},
+	}
+	for _, tt := range tests {
+		test.Run(tt.name, func(test *testing.T) {
+			if got := km.getNodeImage(&tt.cfg); got != tt.want {
+				test.Errorf("getNodeImage() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestImageTag(test *testing.T) {
+	for image, want := range map[string]string{
+		"kindest/node:v1.35.0@sha256:abc":    "v1.35.0",
+		"kindest/node:v1.35.0":               "v1.35.0",
+		"localhost:5000/node:v1.35.0":        "v1.35.0",
+		"localhost:5000/node":                "localhost:5000/node",
+		"kindest/node@sha256:abc":            "kindest/node",
+		"gcr.io/k8s-staging-kind/node:v1.38": "v1.38",
+	} {
+		if got := imageTag(image); got != want {
+			test.Errorf("imageTag(%q) = %q, want %q", image, got, want)
+		}
+	}
+}
+
+func TestNodeImageHint(test *testing.T) {
+	pullErr := func(image, output string) error {
+		return fmt.Errorf("failed to pull image %q: %w\n  Docker output: %s", image, errors.New("exit status 1"), output)
+	}
+	missing := "Error response from daemon: manifest for kindest/node:v1.30.99 not found: manifest unknown: manifest unknown"
+	versioned := &config.ClusterConfig{Version: "1.30.99"}
+
+	err := pullErr("kindest/node:v1.30.99", missing)
+	got := nodeImageHint(versioned, err)
+	if !errors.Is(got, err) {
+		test.Errorf("hint should wrap the original error: %v", got)
+	}
+	for _, want := range []string{"kindest/node:v1.30.99 isn't published", "kind release notes", "cluster.node_image",
+		"kind's default (" + nodeImageVersion(test, defaults.Image) + ")"} {
+		if !strings.Contains(got.Error(), want) {
+			test.Errorf("hint should contain %q, got:\n%s", want, got)
+		}
+	}
+
+	// Left alone: other failures, node_image, no version, another image
+	unchanged := []struct {
+		name string
+		cfg  *config.ClusterConfig
+		err  error
+	}{
+		{"network failure", versioned, pullErr("kindest/node:v1.30.99", "dial tcp: lookup registry-1.docker.io: no such host")},
+		{"not a pull failure", versioned, errors.New("manifest unknown")},
+		{"node_image set", &config.ClusterConfig{Version: "1.30.99", NodeImage: "kindest/node:v1.30.99"}, err},
+		{"no version", &config.ClusterConfig{}, err},
+		{"other image", &config.ClusterConfig{Version: "1.29.0"}, err},
+	}
+	for _, tt := range unchanged {
+		if got := nodeImageHint(tt.cfg, tt.err); got != tt.err {
+			test.Errorf("%s: error should be unchanged, got:\n%v", tt.name, got)
+		}
 	}
 }

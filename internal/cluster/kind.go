@@ -108,7 +108,8 @@ func (kind *KindManager) CreateCluster(ctx context.Context, cfg *config.ClusterC
 
 	// Wait for cluster creation to complete
 	if err := <-createErr; err != nil {
-		return fmt.Errorf("failed to create cluster: %w", enrichClusterCreateError(err))
+		// Not wrapped: callers say "failed to create cluster"
+		return nodeImageHint(cfg, enrichClusterCreateError(err))
 	}
 
 	fmt.Printf("%s Cluster '%s' created successfully\n", color.Checkmark(), cfg.Name)
@@ -540,28 +541,45 @@ func (kind *KindManager) parseK8sVersion(cfg *config.ClusterConfig) string {
 	if image == "" {
 		image = defaults.Image
 	}
-	// Strip digest first (e.g. "kindest/node:v1.35.0@sha256:abc" -> "kindest/node:v1.35.0")
+	return imageTag(image)
+}
+
+// imageTag returns an image reference's tag, without any digest
+// ("kindest/node:v1.35.0@sha256:abc" -> "v1.35.0"), or the reference if it has
+// no tag.
+func imageTag(image string) string {
 	if atIdx := strings.Index(image, "@"); atIdx != -1 {
 		image = image[:atIdx]
 	}
-	// Extract tag (e.g. "kindest/node:v1.35.0" -> "v1.35.0")
-	if colonIdx := strings.LastIndex(image, ":"); colonIdx != -1 {
+	if colonIdx := strings.LastIndex(image, ":"); colonIdx != -1 && !strings.Contains(image[colonIdx:], "/") {
 		return image[colonIdx+1:]
 	}
 	return image
 }
 
 // getNodeImage determines which node image to use based on configuration
-// Priority: node_image > version > default (empty string, let kind decide)
 func (kind *KindManager) getNodeImage(cfg *config.ClusterConfig) string {
+	return NodeImage(cfg)
+}
+
+// NodeImage returns the node image a cluster is created with.
+// Priority: node_image > version > default (empty string, let kind decide)
+func NodeImage(cfg *config.ClusterConfig) string {
 	// Priority 1: If node_image is explicitly specified, use it
 	if cfg.NodeImage != "" {
 		return cfg.NodeImage
 	}
 
-	// Priority 2: If version is specified, construct the image name
+	// Priority 2: If version is specified, construct the image name. kind's
+	// own default is used when it's that version: kind can default to an image
+	// it hasn't published as kindest/node yet (a staging build ahead of a kind
+	// release), and its reference carries the digest kind was tested with.
 	if cfg.Version != "" {
-		return fmt.Sprintf("kindest/node:v%s", cfg.Version)
+		tag := "v" + strings.TrimPrefix(cfg.Version, "v")
+		if imageTag(defaults.Image) == tag {
+			return defaults.Image
+		}
+		return "kindest/node:" + tag
 	}
 
 	// Priority 3: Return empty string to let kind use its default
@@ -1051,6 +1069,26 @@ func (kind *KindManager) configureContainerdGODEBUG(clusterName string) error {
 // validateNvidiaGPUPrerequisites checks that nvidia-container-toolkit is installed.
 // The default Docker runtime no longer needs to be changed — GPU passthrough uses
 // Docker's --gpus flag (DeviceRequests) which works with the standard runc runtime.
+// nodeImageHint explains a pull failure for the image `version:` names: kind
+// publishes kindest/node only for some Kubernetes patch versions, and Docker's
+// "manifest unknown" otherwise leaves the user guessing.
+func nodeImageHint(cfg *config.ClusterConfig, err error) error {
+	if cfg.NodeImage != "" || cfg.Version == "" {
+		return err
+	}
+	image := "kindest/node:v" + strings.TrimPrefix(cfg.Version, "v")
+	msg := err.Error()
+	if !strings.Contains(msg, fmt.Sprintf("failed to pull image %q", image)) ||
+		(!strings.Contains(msg, "manifest unknown") && !strings.Contains(msg, "not found")) {
+		return err
+	}
+	return fmt.Errorf("%w\n"+
+		"  %s isn't published: kind builds node images for some Kubernetes versions only.\n"+
+		"  Pick one listed in the kind release notes (https://github.com/kubernetes-sigs/kind/releases),\n"+
+		"  set cluster.node_image, or remove cluster.version to use kind's default (%s)",
+		err, image, imageTag(defaults.Image))
+}
+
 // enrichClusterCreateError inspects the raw error from kind's provider.Create and
 // returns a more actionable message for known failure modes. kind runs docker as a
 // subprocess and only surfaces the exit code in the error string; the actual Docker

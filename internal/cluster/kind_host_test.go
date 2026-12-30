@@ -1008,6 +1008,13 @@ func TestCreateClusterFailures(test *testing.T) {
 		test.Errorf("err = %v", err)
 	}
 
+	// An unpublished kindest/node version gets the hint
+	tk = newTestKind(test)
+	tk.provider.createErr = errors.New(`failed to pull image "kindest/node:v1.30.99": manifest unknown`)
+	if err := tk.CreateCluster(context.Background(), &config.ClusterConfig{Name: "c", Version: "1.30.99"}); err == nil || !strings.Contains(err.Error(), "isn't published") {
+		test.Errorf("err = %v", err)
+	}
+
 	// A CA update failure is fatal: images wouldn't pull
 	tk = newTestKind(test)
 	tk.run.on("docker network inspect", "[]", nil).on("docker network connect", "", nil)

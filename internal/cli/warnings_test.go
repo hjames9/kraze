@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"errors"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -13,6 +14,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	k8stesting "k8s.io/client-go/testing"
+	"sigs.k8s.io/kind/pkg/apis/config/defaults"
 )
 
 // failVerb makes the fake cluster refuse verb on resource
@@ -231,6 +233,12 @@ func TestInitDryRunDetails(t *testing.T) {
 		if err != nil || !strings.Contains(out, want) {
 			t.Errorf("err = %v, output:\n%s", err, out)
 		}
+	}
+	// kind's default version names kind's default image, which may not be
+	// published as kindest/node
+	useConfig(t, "project: web\ncluster:\n  name: c\n  version: "+regexp.MustCompile(`:v([^@]+)`).FindStringSubmatch(defaults.Image)[1]+"\n")
+	if out, err := runCmd(t, runInit); err != nil || !strings.Contains(out, "Node image: "+defaults.Image) {
+		t.Errorf("err = %v, output:\n%s", err, out)
 	}
 	useConfig(t, externalConfig)
 	if out, _ := runCmd(t, runDestroy); !strings.Contains(out, "Would delete state for external cluster 'c'") {
